@@ -408,8 +408,8 @@ Four user-reported issues:
 - Header, left group: `h2` title, then ONE compact select control, then a GitHub icon.
 - The select's **selected option label** is the current repo `owner/name` when the
   snapshot has a repo, else the current workspace title. Its option list is every
-  workspace (label = that workspace's title; the selected one keeps the repo label so
-  the closed control shows the repo).
+  workspace admitted by the v1.7 repository filter (§32; originally every workspace),
+  with label = that workspace's title.
 - The GitHub icon is an `<a>` with `href` = repo web URL, `target="_blank"`,
   `rel="noreferrer noopener"`, `aria-label` from locale ("Open repository on GitHub"),
   and an inline SVG mark (original artwork, currentColor). It renders only when the
@@ -636,3 +636,112 @@ semantics. The banner Retry control remains a warm retry (unchanged).
    the stylesheet text).
 6. All 95 existing frozen tests stay green unchanged; v1.6 tests are a NEW suite
    (`test/ux4.test.js`).
+
+---
+
+# v1.7 increment — only GitHub-repo workspaces in the dropdown (user feedback 2026-11-25)
+
+Issue: the panel's workspace dropdown lists every workspace on DSH, including
+directories that are not GitHub checkouts. User request: show only workspaces that
+have a GitHub repository, and remember the answer locally so the plugin does not keep
+checking whether each workspace has a repository.
+
+## 31. Workspace repository discovery and local cache (Host)
+
+Add a new authenticated RPC method `githubActions.workspaces`.
+
+- Request payload: `{}`, or `{ refresh?: boolean }`; only the literal value `true`
+  enables a forced re-check. A malformed payload is `invalid-input`.
+- Result value:
+
+  ```ts
+  interface WorkspaceRepoList {
+    items: WorkspaceRepoEntry[]
+    checkedAt: string               // ISO instant the list was assembled
+  }
+
+  interface WorkspaceRepoEntry {
+    workspaceId: string
+    title: string
+    path: string
+    repoStatus: 'ok' | 'no-checkout' | 'no-remote' | 'not-github' | 'error'
+    repo: Repo | null               // same shape as Snapshot.repo
+    checkedAt: string               // ISO instant of the detection that produced this status
+    error?: string                  // present only when repoStatus === 'error'
+  }
+  ```
+
+- The list contains every workspace currently in `ctx.workspaceRegistry.list()`, once,
+  in registry order. A workspace whose id or path is unusable is an `error` entry; it
+  does not fail the whole call.
+- Repository detection uses the same §8/§9 rules as `snapshot` (GitHub remote
+  selection, configured host). A `no-git` inspection failure becomes a per-entry
+  `repoStatus: 'error'` with a short `error` string; it does not fail the list. An
+  unavailable workspace registry or a missing `list()` function is `internal`.
+- The method is read-only with respect to GitHub: it performs no GitHub HTTP request
+  and never requires authentication state, so the dropdown is known before sign-in.
+
+### Local cache
+
+- Detection results are persisted as JSON under the DSH state directory:
+  `$DSH_HOME/state/github-actions/workspace-repos.json`, where `$DSH_HOME` defaults
+  to `~/.dsh`. The cache is not plugin configuration and is never written through the
+  config editor.
+- Each cached entry is keyed by workspace id and stores the workspace path, the
+  detected `repoStatus`/`repo`, the check instant, and a **checkout signature**.
+- The checkout signature is computed without spawning git: no `.git` entry means a
+  null signature; otherwise the signature is a digest of the effective git config
+  (resolving a worktree `.git` file and its `commondir`). A changed remote configuration
+  therefore changes the signature.
+- On a non-forced call, a cached entry whose workspace path and checkout signature both
+  match is reused without invoking git. A missing entry, a path mismatch, a signature
+  mismatch, or `refresh: true` re-runs detection and updates the entry.
+- A second call with unchanged workspaces and signatures performs zero git process
+  invocations.
+- Cache writes are atomic (temporary file then rename) and best-effort: a missing,
+  malformed, unreadable, or unwritable cache degrades to detection and never fails the
+  RPC. Entries for workspaces no longer in the registry are pruned on the next save.
+- The selected workspace, the four-operation `snapshot` route, and the GitHub run
+  caches are unchanged.
+
+## 32. Client dropdown filter
+
+- On mount, and whenever the shell workspace-list identity changes, the Client asks the
+  Host with `githubActions.workspaces` and an empty payload. While that first call is
+  pending, no snapshot read is issued.
+- After a successful answer, the toolbar select options are exactly the entries with
+  `repoStatus: 'ok'` and a non-null `repo`, in the Host's registry order. Option labels
+  remain the workspace titles. Non-repo workspaces are not selectable.
+- If the stored/selected workspace is excluded by the filter, the panel selects the
+  first admitted workspace and issues its snapshot read. No snapshot read is issued for
+  an excluded workspace after the filter is known.
+- With a successful answer and zero admitted workspaces, the toolbar renders no
+  workspace select, the body renders one localized empty state
+  (`state.noRepoWorkspaces`, with a short hint), and no snapshot read is issued. The
+  page title and Refresh control remain.
+- If the call fails, or the Host does not provide the method, the Client falls back to
+  the pre-v1.7 behavior and lists every workspace from the shell, so an older Host or a
+  transient registry failure never empties the panel.
+- The toolbar Refresh control keeps its §28 semantics (cold snapshot reload for the
+  active workspace). It does not force repository re-detection; a re-opened panel or a
+  changed workspace list re-queries the Host, which re-detects only signatures that
+  changed or were forced.
+- The `github-actions.workspace` localStorage rule is unchanged: a stored id is used
+  only when it is among the visible (admitted) workspaces.
+
+## 33. v1.7 acceptance criteria
+
+1. The Host exposes the eighth route `githubActions.workspaces` with the payload and
+   result shape above, validates malformed payloads as `invalid-input`, and returns
+   every registry workspace in order with per-entry statuses.
+2. Detection reuses a matching cached entry (zero git calls), re-detects on
+   `refresh: true` or a changed checkout signature, persists across handler instances
+   through the JSON cache, and never fails the list because the cache is unusable.
+3. The Client lists only `repoStatus: 'ok'` workspaces after discovery, selects the
+   first admitted workspace when the current one is excluded, and issues no snapshot
+   read for an excluded workspace or when zero workspaces are admitted.
+4. A failed discovery falls back to every shell workspace, preserving the pre-v1.7
+   behavior.
+5. All existing frozen tests stay green after the approved test revisions (the route
+   count/method list and the added workspace-discovery RPC fixture support); v1.7
+   tests are a NEW suite (`test/workspace-filter.test.js`).

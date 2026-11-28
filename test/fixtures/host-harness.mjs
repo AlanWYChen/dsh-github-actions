@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { Config } from '../../src/index.js';
 
-const METHODS = ['status', 'begin', 'poll', 'cancel', 'signOut', 'snapshot', 'setClientId'];
+const METHODS = ['status', 'begin', 'poll', 'cancel', 'signOut', 'snapshot', 'workspaces', 'setClientId'];
 const ROUTE_PREFIX = '/api/githubActions.';
 const SECRET = 'gho_host_secret';
 const NOW = Date.parse('2026-01-02T03:04:05.000Z');

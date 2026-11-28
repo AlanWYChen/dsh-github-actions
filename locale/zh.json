@@ -19,6 +19,7 @@
   "state.notGithub": "此检出不是 GitHub 仓库",
   "state.ready": "正在运行的工作流",
   "state.error": "GitHub Actions 暂不可用",
+  "state.noRepoWorkspaces": "没有工作区连接到 GitHub 仓库。请为工作区添加 GitHub 远程后再使用此面板。",
   "setup.intro": "只需创建一次 GitHub OAuth 应用，然后把它的 Client ID 粘贴到这里。设备流不需要客户端密钥。",
   "setup.step1": "打开 GitHub → Settings → Developer settings → OAuth Apps → New OAuth App。",
   "setup.step2": "按下表填写字段，勾选 Enable Device Flow，然后注册应用。",

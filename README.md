@@ -3,12 +3,14 @@
 A DSH Web bundle that shows, live, the GitHub Actions workflow runs that are
 **currently running or queued** for the workspace selected in the Harness UI,
 plus a **Recent** list of the last finished runs, when that workspace is
-connected to a GitHub repository. Clicking any run opens it on GitHub.
+connected to a GitHub repository. Clicking any run opens it on GitHub. The
+panel's workspace menu lists only workspaces that have a GitHub remote; the
+answer is detected on the Host once and cached locally.
 
 The package ships both halves:
 
-- **Host** (`src/index.js`) — resolves the workspace checkout, reads GitHub over
-  HTTPS, presents seven authenticated `/api/githubActions.*` RPC routes, and
+- **Host** (`src/index.js`) — resolves workspace checkouts, reads GitHub over
+  HTTPS, presents eight authenticated `/api/githubActions.*` RPC routes, and
   keeps the OAuth access token on the Host only.
 - **Client** (`src/client.js`) — a "GitHub Actions" sidebar panel and main page,
   registered through the Harness module loader. It talks to the Host only
@@ -17,11 +19,14 @@ The package ships both halves:
 
 ## How it works
 
-1. The panel asks the Host for a `snapshot` of the selected workspace.
-2. The Host looks for a git checkout at/above the workspace path, reads
+1. On mount the panel asks the Host for `workspaces`, the repository status of
+   every DSH workspace. Only workspaces whose checkout resolves to a GitHub
+   remote appear in its workspace menu; the others are omitted.
+2. The panel asks the Host for a `snapshot` of the selected workspace.
+3. The Host looks for a git checkout at/above the workspace path, reads
    `git remote -v`, and picks the GitHub remote (a remote with upstream tracking
    evidence first, then `origin`, then declaration order).
-3. When signed in, the Host issues **two** GitHub reads for the repository:
+4. When signed in, the Host issues **two** GitHub reads for the repository:
    - active runs: `GET .../actions/runs?per_page=50`, keeping only
      `queued`, `in_progress`, `requested`, `waiting`, `pending`, newest first,
      capped at 20, cached per repository for `refreshMs`;
@@ -31,11 +36,22 @@ The package ships both halves:
    A history-only failure never fails the snapshot: the last finished list (or
    an empty one) is kept and a `historyWarning` is added. A 401 on either read
    still signs the user out.
-4. The Client re-fetches every `pollMs` while the page is mounted and the
+5. The Client re-fetches every `pollMs` while the page is mounted and the
    document is visible. The page always shows two sections: **Running** (runs
    that are still active) and **Recent** (the finished runs, each with a
    conclusion pill such as Success, Failed, or Timed out). Clicking or pressing
    Enter/Space on a row opens the run on GitHub in a new tab.
+
+Workspace repository detection is local and cached. The Host stores the result
+for each workspace under `$DSH_HOME/state/github-actions/workspace-repos.json`
+(`~/.dsh` by default), keyed by workspace id and a checkout signature derived
+from `.git/config` without spawning git. A repeat call performs no git process
+invocation while the signature is unchanged; changing a remote or recreating
+the checkout changes the signature and triggers one re-check. A missing,
+malformed, or unwritable cache degrades to detection and never fails the panel.
+`refresh: true` on `workspaces` re-checks every workspace. If the discovery call
+fails (for example an older Host), the panel falls back to listing every shell
+workspace.
 
 The panel remembers the last selected workspace in browser `localStorage` (key
 `github-actions.workspace`, best-effort). It also keeps a session-only in-memory
@@ -192,7 +208,13 @@ a short text body, and a malformed payload is `ok:false` with
 | `cancel` | `{}` | `AuthStatus` |
 | `signOut` | `{}` | `AuthStatus` |
 | `snapshot` | `{workspaceId, refresh?}` | `Snapshot` |
+| `workspaces` | `{refresh?}` | `{items, checkedAt}` — every workspace with `repoStatus`/`repo`, cached locally |
 | `setClientId` | `{clientId}` | `AuthStatus` |
+
+`workspaces` returns one entry per registry workspace, in registry order, with
+`repoStatus: 'ok' | 'no-checkout' | 'no-remote' | 'not-github' | 'error'` and the
+same `repo` shape as `Snapshot.repo` (or `null`). It issues no GitHub request and
+does not require sign-in.
 
 `Snapshot` carries both lists: `runs` (active only) and `history` (finished runs,
 newest `completedAt` first, at most `historyLimit`). `refresh: true` bypasses
@@ -229,6 +251,9 @@ Error codes: `no-client-id`, `auth-required`, `rate-limited`,
   cancellation, PRs, notifications, or multi-account support.
 - GitHub Enterprise beyond a configurable `host`/`apiBaseUrl` is not exercised.
 - Manual repository selection (`source: 'manual'`) is modeled but not exposed.
+- Repository detection is cached until `.git/config` changes or the Host is
+  asked to force a re-check; a remote changed while the panel stays open appears
+  after a remount or workspace-list change, not on the poll timer.
 - The panel is read-only apart from auth/config actions.
 
 ## Tests

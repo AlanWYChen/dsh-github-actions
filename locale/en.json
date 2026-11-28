@@ -19,6 +19,7 @@
   "state.notGithub": "This checkout is not a GitHub repository",
   "state.ready": "Active workflow runs",
   "state.error": "GitHub Actions is unavailable",
+  "state.noRepoWorkspaces": "No workspace has a GitHub repository. Add a GitHub remote to a workspace to use this panel.",
   "setup.intro": "Create a GitHub OAuth App once, then paste its Client ID here. The device flow does not need a client secret.",
   "setup.step1": "Open GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.",
   "setup.step2": "Fill in the fields below, tick Enable Device Flow, and register the application.",

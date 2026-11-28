@@ -44,6 +44,7 @@ window.__ModuleLoader__.load({
         'state.notGithub': 'This checkout is not a GitHub repository',
         'state.ready': 'Active workflow runs',
         'state.error': 'GitHub Actions is unavailable',
+        'state.noRepoWorkspaces': 'No workspace has a GitHub repository. Add a GitHub remote to a workspace to use this panel.',
         loading: 'Loading runs…',
         'setup.intro': 'Create a GitHub OAuth App once, then paste its Client ID here. The device flow does not need a client secret.',
         'setup.step1': 'Open GitHub → Settings → Developer settings → OAuth Apps → New OAuth App.',
@@ -122,6 +123,7 @@ window.__ModuleLoader__.load({
         'state.notGithub': '此检出不是 GitHub 仓库',
         'state.ready': '正在运行的工作流',
         'state.error': 'GitHub Actions 暂不可用',
+        'state.noRepoWorkspaces': '没有工作区连接到 GitHub 仓库。请为工作区添加 GitHub 远程后再使用此面板。',
         loading: '正在加载运行…',
         'setup.intro': '只需创建一次 GitHub OAuth 应用，然后把它的 Client ID 粘贴到这里。设备流不需要客户端密钥。',
         'setup.step1': '打开 GitHub → Settings → Developer settings → OAuth Apps → New OAuth App。',
@@ -584,23 +586,28 @@ window.__ModuleLoader__.load({
           ? props.useWorkspaces((value) => value)
           : null;
       const declaredWorkspaces = Array.isArray(props.workspaces) ? props.workspaces : [];
-      const workspaceItems =
+      const shellWorkspaceItems =
         declaredWorkspaces.length > 0
           ? declaredWorkspaces
           : Array.isArray(workspaceSnapshot?.items)
             ? workspaceSnapshot.items
             : [];
+      // §32: discovery is re-asked when the shell workspace-list identity
+      // changes; the ids are the observable identity the Host list is joined to.
+      const shellWorkspaceKey = shellWorkspaceItems
+        .map((item) => String(item.workspaceId ?? item.id ?? ''))
+        .join('\u0000');
 
       const [status, setStatus] = React.useState(null);
       const [selectedWorkspaceId, setSelectedWorkspaceId] = React.useState(() =>
-        initialWorkspaceId(workspaceItems, props.workspaceId),
+        initialWorkspaceId(shellWorkspaceItems, props.workspaceId),
       );
       const [snapshot, setSnapshot] = React.useState(() => {
         const id =
           selectedWorkspaceId ??
           props.workspaceId ??
-          workspaceItems[0]?.workspaceId ??
-          workspaceItems[0]?.id ??
+          shellWorkspaceItems[0]?.workspaceId ??
+          shellWorkspaceItems[0]?.id ??
           null;
         const cached = id === null || id === undefined ? undefined : snapshotCache.get(String(id));
 
@@ -614,12 +621,22 @@ window.__ModuleLoader__.load({
       // existing `loading` computation so the loading body renders even while
       // an error banner is still mounted.
       const [reloading, setReloading] = React.useState(false);
+      // §32: `pending` until the Host answers the workspace-list discovery call.
+      // `workspaceIds: null` means "fall back to every shell workspace"; an
+      // array is the admitted Host order (`[]` = successful answer, no repos).
+      const [workspaceDiscovery, setWorkspaceDiscovery] = React.useState({
+        status: 'pending',
+        workspaceIds: null,
+      });
+      const workspaceDiscoveryRef = React.useRef(workspaceDiscovery);
+
+      workspaceDiscoveryRef.current = workspaceDiscovery;
 
       const activeWorkspaceId =
         selectedWorkspaceId ??
         props.workspaceId ??
-        workspaceItems[0]?.workspaceId ??
-        workspaceItems[0]?.id ??
+        shellWorkspaceItems[0]?.workspaceId ??
+        shellWorkspaceItems[0]?.id ??
         null;
 
       const activeWorkspaceIdRef = React.useRef(activeWorkspaceId);
@@ -632,6 +649,25 @@ window.__ModuleLoader__.load({
       // so it cannot clear the control state for the new workspace.
       const reloadingRef = React.useRef(false);
       const reloadAttemptRef = React.useRef(0);
+      const loadSnapshotRef = React.useRef(null);
+
+      // §32: no snapshot read may be issued while discovery is pending, and
+      // none may target an excluded workspace once the filter is known.
+      function snapshotReadAllowed() {
+        const discovery = workspaceDiscoveryRef.current;
+
+        if (discovery.status === 'pending') return false;
+
+        if (discovery.status === 'ready') {
+          const id = activeWorkspaceIdRef.current;
+
+          if (id === null || id === undefined) return false;
+
+          return discovery.workspaceIds.includes(String(id));
+        }
+
+        return true;
+      }
 
       const loadStatus = React.useCallback(async () => {
         try {
@@ -648,10 +684,25 @@ window.__ModuleLoader__.load({
       }, [rpcCall]);
 
       const loadSnapshot = React.useCallback(
-        async (options) => {
-          const requestWorkspaceId = activeWorkspaceId;
+        async (options, targetWorkspaceId) => {
+          const requestWorkspaceId =
+            targetWorkspaceId === undefined || targetWorkspaceId === null
+              ? activeWorkspaceId
+              : targetWorkspaceId;
 
           if (requestWorkspaceId === null || requestWorkspaceId === undefined) return null;
+
+          // §32: while discovery is pending there is no snapshot read at all,
+          // and once it succeeds only admitted workspaces may be read.
+          const discovery = workspaceDiscoveryRef.current;
+
+          if (discovery.status === 'pending') return null;
+          if (
+            discovery.status === 'ready' &&
+            !discovery.workspaceIds.includes(String(requestWorkspaceId))
+          ) {
+            return null;
+          }
 
           // §26: monotonically increasing token per workspace. Only the latest
           // issued read may apply to state, cache, or the error banner.
@@ -697,9 +748,115 @@ window.__ModuleLoader__.load({
         [rpcCall, activeWorkspaceId],
       );
 
+      loadSnapshotRef.current = loadSnapshot;
+
       React.useEffect(() => {
         void loadStatus();
       }, [loadStatus]);
+
+      // §32: ask the Host once per mount (and whenever the shell workspace-list
+      // identity changes). A successful answer admits exactly the entries with
+      // `repoStatus: 'ok'` and a non-null repo, in Host order. Any failure
+      // (rejection, `ok:false`, missing method) falls back to every shell
+      // workspace and preserves the pre-v1.7 behavior (§33.4).
+      React.useEffect(() => {
+        let cancelled = false;
+
+        workspaceDiscoveryRef.current = { status: 'pending', workspaceIds: null };
+        setWorkspaceDiscovery({ status: 'pending', workspaceIds: null });
+
+        const applyAdmitted = (hostIds) => {
+          if (cancelled) return;
+
+          const shellIds = new Set(
+            shellWorkspaceItems.map((item) =>
+              String(item.workspaceId ?? item.id ?? ''),
+            ),
+          );
+          const admitted = [...new Set(hostIds)].filter((id) => shellIds.has(id));
+          const currentId = activeWorkspaceIdRef.current;
+
+          workspaceDiscoveryRef.current = { status: 'ready', workspaceIds: admitted };
+          setWorkspaceDiscovery({ status: 'ready', workspaceIds: admitted });
+
+          if (admitted.length === 0) {
+            setSnapshot(null);
+
+            return;
+          }
+
+          let chosen = admitted[0];
+
+          if (
+            currentId !== null &&
+            currentId !== undefined &&
+            admitted.includes(String(currentId))
+          ) {
+            chosen = currentId;
+          } else {
+            // §32: an excluded selected/stored workspace is replaced by the
+            // first admitted workspace; the excluded one is never read.
+            activeWorkspaceIdRef.current = chosen;
+            setSelectedWorkspaceId(chosen);
+            writeStoredWorkspaceId(String(chosen));
+            setSnapshot(snapshotCache.get(String(chosen)) ?? null);
+          }
+
+          void loadSnapshotRef.current?.(undefined, chosen);
+        };
+
+        const fallBack = () => {
+          if (cancelled) return;
+
+          workspaceDiscoveryRef.current = { status: 'fallback', workspaceIds: null };
+          setWorkspaceDiscovery({ status: 'fallback', workspaceIds: null });
+
+          const currentId = activeWorkspaceIdRef.current;
+
+          if (currentId !== null && currentId !== undefined) {
+            void loadSnapshotRef.current?.(undefined, currentId);
+          }
+        };
+
+        void (async () => {
+          let admitted = null;
+
+          try {
+            const value = unwrapResult(await rpcCall('githubActions.workspaces', {}));
+
+            // A successful answer must carry the §31 list; anything else is a
+            // malformed Host answer and falls back rather than emptying the panel.
+            if (
+              value === null ||
+              typeof value !== 'object' ||
+              !Array.isArray(value.items)
+            ) {
+              throw new Error('The workspaces response has no items list.');
+            }
+
+            admitted = value.items
+              .filter(
+                (item) =>
+                  item !== null &&
+                  typeof item === 'object' &&
+                  item.repoStatus === 'ok' &&
+                  item.repo !== null &&
+                  typeof item.repo === 'object' &&
+                  typeof item.workspaceId === 'string',
+              )
+              .map((item) => item.workspaceId);
+          } catch {
+            admitted = null;
+          }
+
+          if (admitted === null) fallBack();
+          else applyAdmitted(admitted);
+        })();
+
+        return () => {
+          cancelled = true;
+        };
+      }, [rpcCall, shellWorkspaceKey]);
 
       React.useEffect(() => {
         let cancelled = false;
@@ -726,7 +883,11 @@ window.__ModuleLoader__.load({
           // §28: a manual cold reload owns the panel body while its forced read
           // is in flight. Skip the scheduled read (without applying anything)
           // and keep the normal cadence; polling resumes after it settles.
-          if (!cancelled && !reloadingRef.current) await loadSnapshot();
+          // §32: no scheduled read is issued while discovery is pending or for
+          // a workspace the repository filter excludes.
+          if (!cancelled && !reloadingRef.current && snapshotReadAllowed()) {
+            await loadSnapshot();
+          }
           if (!cancelled) schedule();
         };
 
@@ -845,6 +1006,7 @@ window.__ModuleLoader__.load({
         const requestWorkspaceId = activeWorkspaceId;
 
         if (requestWorkspaceId === null || requestWorkspaceId === undefined) return;
+        if (!snapshotReadAllowed()) return;
         if (reloadingRef.current) return;
 
         reloadingRef.current = true;
@@ -964,7 +1126,19 @@ window.__ModuleLoader__.load({
       const state = describeState(viewSnapshot);
       const repo = viewSnapshot !== null ? viewSnapshot.repo : null;
       const runs = visibleRuns(viewSnapshot);
-      const loading = reloading || (snapshot === null && loadError === null);
+      // §32: a successful discovery answer narrows the dropdown to the admitted
+      // ids in Host order; a fallback keeps every shell workspace.
+      const admittedWorkspaceIds =
+        workspaceDiscovery.status === 'ready' ? workspaceDiscovery.workspaceIds : null;
+      const zeroAdmitted =
+        admittedWorkspaceIds !== null && admittedWorkspaceIds.length === 0;
+      const workspaceItems =
+        admittedWorkspaceIds === null
+          ? shellWorkspaceItems
+          : shellWorkspaceItems.filter((item) =>
+              admittedWorkspaceIds.includes(String(item.workspaceId ?? item.id ?? '')),
+            );
+      const loading = reloading || (!zeroAdmitted && snapshot === null && loadError === null);
 
       // §29: every refresh control (toolbar, repo-issue) carries the inline
       // glyph before its localized label and exposes the animated busy state
@@ -1458,13 +1632,19 @@ window.__ModuleLoader__.load({
         h(
           'section',
           { className: 'gha-body' },
-          loading
+          zeroAdmitted
             ? h(
                 'div',
-                { className: 'gha-loading', role: 'status', 'aria-live': 'polite' },
-                t('loading'),
+                { className: 'gha-state gha-no-repo-workspaces' },
+                h('p', null, t('state.noRepoWorkspaces')),
               )
-            : renderBody(),
+            : loading
+              ? h(
+                  'div',
+                  { className: 'gha-loading', role: 'status', 'aria-live': 'polite' },
+                  t('loading'),
+                )
+              : renderBody(),
         ),
       );
     }

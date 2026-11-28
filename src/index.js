@@ -1,24 +1,28 @@
 /**
- * Host half of the GitHub Actions bundle — REQUIREMENTS.md §3, §4, §6, §7.
+ * Host half of the GitHub Actions bundle — REQUIREMENTS.md §3, §4, §6, §7, §31.
  *
  * `createHandlers(deps)` is the composition seam the acceptance tests drive
  * directly: it receives every I/O dependency (credentials, workspaces, config
- * editor, git process, GitHub HTTP, clock) and returns the seven RPC handlers.
+ * editor, git process, GitHub HTTP, clock, workspace repository cache) and
+ * returns the eight RPC handlers.
  * `apply(ctx, config)` only adapts the Cordis context to that same deps shape
- * and registers the seven authenticated Fetch routes.
+ * and registers the eight authenticated Fetch routes.
  */
 
 import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import s from 'schemastery';
 
 import { createDeviceFlow } from './device-flow.js';
-import { detectCheckout } from './git.js';
+import { checkoutSignature, detectCheckout } from './git.js';
 import { activeRuns, historyRuns } from './runs.js';
 import {
   isSafeSegment,
   repoApiHistoryUrl,
   repoApiRunsUrl,
 } from './remotes.js';
+import { createJsonWorkspaceCache } from './workspace-cache.js';
 
 export const PLUGIN_ID = 'github-actions';
 export const PLUGIN_NAME = '@local/dsh-github-actions';
@@ -32,6 +36,7 @@ const METHODS = [
   'cancel',
   'signOut',
   'snapshot',
+  'workspaces',
   'setClientId',
 ];
 
@@ -195,6 +200,64 @@ function setClientIdPayload(payload) {
   }
 
   return body.clientId;
+}
+
+/**
+ * §31 request payload: exactly `{}` or `{ refresh?: boolean }`. Only the
+ * literal `true` forces a re-check, so `refresh: false` is accepted but does
+ * not force; any other shape (including a non-boolean `refresh`) is invalid.
+ */
+function workspacesPayload(payload) {
+  const body = objectPayload(payload);
+
+  if (body.refresh !== undefined && typeof body.refresh !== 'boolean') {
+    fail('invalid-input', '`refresh` must be a boolean when present.');
+  }
+
+  for (const key of Object.keys(body)) {
+    if (key !== 'refresh') {
+      fail('invalid-input', 'The request payload may only contain `refresh`.');
+    }
+  }
+
+  return { refresh: body.refresh === true };
+}
+
+/* §31 workspace repository statuses. `no-git` is an RPC/inspection failure, not
+ * one of these values: the workspace list turns it into a per-entry `error`. */
+const WORKSPACE_REPO_STATUSES = new Set([
+  'ok',
+  'no-checkout',
+  'no-remote',
+  'not-github',
+  'error',
+]);
+
+/**
+ * An injected `{ load(), save() }` workspace cache seam; an absent or partial
+ * cache falls back to a per-handler in-memory stub so existing callers that
+ * never construct one keep working.
+ */
+function normalizeWorkspaceCache(cache) {
+  if (
+    cache !== null &&
+    typeof cache === 'object' &&
+    typeof cache.load === 'function' &&
+    typeof cache.save === 'function'
+  ) {
+    return cache;
+  }
+
+  let value;
+
+  return {
+    async load() {
+      return value;
+    },
+    async save(next) {
+      value = next;
+    },
+  };
 }
 
 /**
@@ -366,16 +429,17 @@ function headerValue(response, name) {
 }
 
 /**
- * Build the seven RPC handlers from injected dependencies.
+ * Build the eight RPC handlers from injected dependencies.
  *
  * @param {object} deps
  * @param {object} deps.config §7 config value
  * @param {object} deps.credentials credential record store
- * @param {object} deps.workspaces workspace registry (`get(id)`)
+ * @param {object} deps.workspaces workspace registry (`get(id)`, `list()`)
  * @param {object} [deps.editor] config editor (`entries()`, `edit(entry, mutate)`)
  * @param {(cwd: string, args: string[]) => Promise<{stdout: string, stderr: string, exitCode: number}>} deps.gitRun
  * @param {(url: string, init?: object) => Promise<object>} deps.githubFetch
  * @param {() => number} [deps.now]
+ * @param {{load(): Promise<object|undefined>, save(value: object): Promise<void>}} [deps.workspaceCache]
  */
 export function createHandlers(deps = {}) {
   const config = normalizeConfig(
@@ -396,6 +460,239 @@ export function createHandlers(deps = {}) {
 
   const activeCache = new Map();
   const historyCache = new Map();
+
+  const workspaceCache = normalizeWorkspaceCache(deps.workspaceCache);
+  let workspaceCacheLoaded = false;
+  let cachedWorkspaceEntries = {};
+
+  // §31: the persisted detection cache is loaded at most once per handler
+  // instance. A throwing or malformed load degrades to "no cached entries".
+  async function loadWorkspaceCacheOnce() {
+    if (workspaceCacheLoaded) return;
+
+    workspaceCacheLoaded = true;
+
+    let loaded;
+
+    try {
+      loaded = await workspaceCache.load();
+    } catch {
+      loaded = undefined;
+    }
+
+    cachedWorkspaceEntries =
+      isPlainObject(loaded) && isPlainObject(loaded.entries)
+        ? { ...loaded.entries }
+        : {};
+  }
+
+  function workspaceIdentity(workspace) {
+    const source = workspace !== null && typeof workspace === 'object' ? workspace : {};
+    const candidates = [source.id, source.workspaceId];
+    const rawId = candidates.find(
+      (value) => typeof value === 'string' && value.length > 0,
+    );
+    const id = rawId ?? '';
+    const title = typeof source.title === 'string' ? source.title : '';
+    const path = typeof source.path === 'string' ? source.path : '';
+
+    return { id, title, path, usablePath: path.trim().length > 0 };
+  }
+
+  function isReusableWorkspaceEntry(entry, path, signature) {
+    return (
+      isPlainObject(entry) &&
+      entry.path === path &&
+      entry.signature === signature &&
+      typeof entry.checkedAt === 'string' &&
+      WORKSPACE_REPO_STATUSES.has(entry.repoStatus) &&
+      (entry.repoStatus !== 'ok' || (entry.repo !== null && typeof entry.repo === 'object'))
+    );
+  }
+
+  function detectionErrorMessage(error) {
+    const message =
+      error !== null &&
+      typeof error === 'object' &&
+      typeof error.message === 'string' &&
+      error.message.length > 0
+        ? error.message
+        : 'The workspace checkout could not be inspected.';
+
+    return message.length > 240 ? `${message.slice(0, 237)}...` : message;
+  }
+
+  async function detectWorkspaceEntry(workspaceId, title, workspacePath, signature) {
+    const checkedAt = new Date(now()).toISOString();
+
+    try {
+      const detected = await detectCheckout({
+        run: gitRun,
+        workspacePath,
+        host: config.host,
+      });
+
+      return {
+        workspaceId,
+        title,
+        path: workspacePath,
+        repoStatus: detected.repoStatus,
+        repo: detected.repo ?? null,
+        checkedAt,
+        signature,
+      };
+    } catch (error) {
+      // §31: a `no-git` inspection failure (or any detection failure) is a
+      // per-entry error; it never fails the whole workspace list.
+      return {
+        workspaceId,
+        title,
+        path: workspacePath,
+        repoStatus: 'error',
+        repo: null,
+        checkedAt,
+        error: detectionErrorMessage(error),
+        signature,
+      };
+    }
+  }
+
+  function workspaceEntryItem(entry) {
+    const item = {
+      workspaceId: entry.workspaceId,
+      title: entry.title,
+      path: entry.path,
+      repoStatus: entry.repoStatus,
+      repo: entry.repo ?? null,
+      checkedAt: entry.checkedAt,
+    };
+
+    if (entry.repoStatus === 'error') {
+      item.error =
+        typeof entry.error === 'string' && entry.error.length > 0
+          ? entry.error
+          : 'The workspace checkout could not be inspected.';
+    }
+
+    return item;
+  }
+
+  async function listWorkspaceRepos(payload) {
+    const { refresh } = workspacesPayload(payload);
+
+    // §31: an unavailable registry or a missing `list()` is an internal Host
+    // failure, not a per-workspace one.
+    if (
+      workspaces === null ||
+      typeof workspaces !== 'object' ||
+      typeof workspaces.list !== 'function'
+    ) {
+      fail('internal', 'The workspace registry is unavailable.');
+    }
+
+    let listed;
+
+    try {
+      listed = workspaces.list();
+    } catch {
+      fail('internal', 'The workspace registry could not be listed.');
+    }
+
+    if (!Array.isArray(listed)) {
+      fail('internal', 'The workspace registry returned an unusable list.');
+    }
+
+    await loadWorkspaceCacheOnce();
+
+    const items = [];
+    const nextEntries = {};
+    const seenIds = new Set();
+    const checkedAt = new Date(now()).toISOString();
+
+    for (const workspace of listed) {
+      const { id, title, path: workspacePath, usablePath } = workspaceIdentity(workspace);
+
+      // "Every workspace once": the same id from a duplicated registry row is
+      // listed only once, preserving registry order.
+      if (id.length > 0) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+
+      if (id.length === 0 || !usablePath) {
+        items.push({
+          workspaceId: id,
+          title,
+          path: workspacePath,
+          repoStatus: 'error',
+          repo: null,
+          checkedAt,
+          error:
+            id.length === 0
+              ? 'The workspace has no usable id.'
+              : 'The workspace has no usable filesystem path.',
+        });
+        continue;
+      }
+
+      // §31: the signature is computed without spawning git, so a cached entry
+      // whose path and signature still match needs no git process at all.
+      let signature = null;
+
+      try {
+        signature = await checkoutSignature(workspacePath);
+      } catch {
+        signature = null;
+      }
+
+      const cachedEntry = isPlainObject(cachedWorkspaceEntries[id])
+        ? cachedWorkspaceEntries[id]
+        : undefined;
+      const reusable =
+        refresh === false &&
+        cachedEntry !== undefined &&
+        isReusableWorkspaceEntry(cachedEntry, workspacePath, signature);
+
+      let entry;
+
+      if (reusable) {
+        entry = {
+          workspaceId: id,
+          title,
+          path: workspacePath,
+          repoStatus: cachedEntry.repoStatus,
+          repo: cachedEntry.repo ?? null,
+          checkedAt: cachedEntry.checkedAt,
+          ...(typeof cachedEntry.error === 'string' ? { error: cachedEntry.error } : {}),
+          signature,
+        };
+      } else {
+        entry = await detectWorkspaceEntry(id, title, workspacePath, signature);
+      }
+
+      nextEntries[id] = {
+        path: entry.path,
+        repoStatus: entry.repoStatus,
+        repo: entry.repo ?? null,
+        checkedAt: entry.checkedAt,
+        signature,
+        ...(typeof entry.error === 'string' ? { error: entry.error } : {}),
+      };
+
+      items.push(workspaceEntryItem(entry));
+    }
+
+    // Replacing the whole entry map prunes workspaces no longer in the registry.
+    cachedWorkspaceEntries = nextEntries;
+
+    try {
+      await workspaceCache.save({ version: 1, entries: nextEntries, savedAt: checkedAt });
+    } catch {
+      // Best effort: an unusable cache never fails the RPC.
+    }
+
+    return { items, checkedAt };
+  }
 
   const fetchUser = async (token, signal) => {
     const init = {
@@ -842,6 +1139,7 @@ export function createHandlers(deps = {}) {
       return await signOut();
     },
     'githubActions.snapshot': async (payload) => await snapshot(payload),
+    'githubActions.workspaces': async (payload) => await listWorkspaceRepos(payload),
     'githubActions.setClientId': async (payload) => await setClientId(payload),
   };
 
@@ -1014,7 +1312,19 @@ function createGitRunner(timeoutMs) {
 }
 
 /**
- * Cordis entry point: adapt `ctx` to `createHandlers` and register the seven
+ * Resolve `$DSH_HOME` (§31): the trimmed environment value when present,
+ * otherwise `~/.dsh`. The workspace repository cache is state, never plugin
+ * configuration, so it is never written through the config editor.
+ */
+function dshHomeDirectory() {
+  const configured =
+    typeof process.env.DSH_HOME === 'string' ? process.env.DSH_HOME.trim() : '';
+
+  return configured.length > 0 ? configured : join(homedir(), '.dsh');
+}
+
+/**
+ * Cordis entry point: adapt `ctx` to `createHandlers` and register the eight
  * authenticated Fetch routes.
  */
 export function apply(ctx, config) {
@@ -1026,6 +1336,9 @@ export function apply(ctx, config) {
   const editor = ctx.get?.('configEditor');
   const gitRun = createGitRunner(parsed.timeoutMs);
   const githubFetch = createTimedFetch(parsed.timeoutMs);
+  const workspaceCache = createJsonWorkspaceCache({
+    filePath: join(dshHomeDirectory(), 'state', 'github-actions', 'workspace-repos.json'),
+  });
   const handlers = createHandlers({
     config: parsed,
     credentials,
@@ -1034,6 +1347,7 @@ export function apply(ctx, config) {
     gitRun,
     githubFetch,
     now: () => Date.now(),
+    workspaceCache,
   });
 
   for (const method of METHODS) {

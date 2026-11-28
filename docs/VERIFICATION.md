@@ -21,6 +21,76 @@
 - v1.3/v1.2/v1.1: previous gates 86/80/74; v1.1 host drive 31/31 + 7/7 retained below.
 - Security: unchanged v1.1 checks (no token in snapshot/history/error/`historyWarning`; validated/encoded history URL).
 
+## v1.7 — workspace dropdown filter (this pass)
+
+- Date: 2026-11-25 (America/Toronto). Verifier: `verifier` (independent; authored and implemented nothing; read-only except this report). This pass edited no `src/`, `test/`, `scripts/`, `REQUIREMENTS.md`, `docs/ARCHITECTURE.md`, `README.md`, `locale/`, `package.json`, or frozen-handoff file.
+- Contract: `REQUIREMENTS.md` v1.7 §31 (Host `githubActions.workspaces` discovery + local JSON cache), §32 (Client dropdown admission/selection/fallback/empty state), §33 (acceptance). Design: `docs/ARCHITECTURE.md`; test handoff `docs/TEST-HANDOFF-V1.7.md` (FINAL); baseline `docs/frozen-tests.json` (`freezeStatus: "final"`, `testsOnceImplemented: 117`, 15 files).
+- **Verdict: PASS.** `node scripts/run-tests.mjs all` → **117/117 pass, 0 fail, exit 0** (verified twice, before and after all independent drives); targeted v1.7 suite **16/16**; all **15/15** frozen hashes match; the documented RED reproduces exactly (117 tests / 99 pass / 18 fail, exit 1) against the v1.6 `src/`; the installed profile is the same worktree with byte-identical `src/`; and independent `/tmp` drives of the Host cache contract (33 checks), cache edge cases (10 checks), and Client filter (25 checks) all pass. No contract defect found, so no escalation packet. This pass supersedes the v1.6 verdict for v1.7; the historical v1.6 section below is retained unchanged.
+
+### Contract and freeze
+
+- New production file `src/workspace-cache.js` (`createJsonWorkspaceCache({ filePath, fs? })`); changed `src/index.js` (eighth handler/route, payload validation, cache orchestration), `src/git.js` (`checkoutSignature`), `src/client.js` (§32 discovery/filter/empty state/read gating), `locale/en.json` + `locale/zh.json` (only `state.noRepoWorkspaces`).
+- Approved frozen-test revisions: exactly the four `test/host.test.js` lines (`METHODS` + `'workspaces'`; two test names seven→eight; `routes.size` 7→8) and one `test/fixtures/host-harness.mjs` line (`METHODS` + `'workspaces'`). New suite `test/workspace-filter.test.js` (16 tests). No other protected artifact changed.
+- `docs/frozen-tests.json` diff removes only `testsOnceImplemented: 101` (→117) and the two superseded hash/status records for the approved revisions; all historical RED evidence and all other hashes are untouched.
+
+### Checks and evidence
+
+| # | Check | Result | Evidence |
+|---|---|---|---|
+| 1 | Full gate (pre-drive) | **PASS** | `node scripts/run-tests.mjs all` → `tests 117 / pass 117 / fail 0 / cancelled 0 / skipped 0 / todo 0`, exit `0` (101 retained v1–v1.6 with approved revisions + 16 v1.7). |
+| 2 | Full gate (post-drive, re-run) | **PASS** | Same command after every `/tmp` drive → `tests 117 / pass 117 / fail 0`, exit `0`; no workspace file changed by the verification. |
+| 3 | Targeted suite | **PASS** | `node --test test/workspace-filter.test.js` → `tests 16 / pass 16 / fail 0`, exit `0`. |
+| 4 | Syntax | **PASS** | `node --check` OK for `src/index.js`, `src/git.js`, `src/client.js`, `src/workspace-cache.js`, plus the changed test/fixture/runner files. |
+| 5 | Frozen hashes | **PASS** | Machine-checked all 15 `files[]` hashes in `docs/frozen-tests.json` → **0 mismatches**: `scripts/run-tests.mjs` `9d9cac19…`, `test/client.test.js` `c4085cfb…`, `device-flow` `30c4942d…`, `history` `89933763…`, `host` `18f6bad4…` (revised v1.7), `remotes` `160274f6…`, `runs` `44cd8a85…`, `fixtures/client-harness.mjs` `9551b7ce…`, `fixtures/host-harness.mjs` `cda2aa73…` (revised v1.7), `layout` `315ce4fb…`, `ux` `a72867f4…`, `ux2` `5b940df9…`, `ux3` `e58eac81…`, `ux4` `a212ba61…`, `workspace-filter` `9cb92064…`. |
+| 6 | Protected-artifact diff | **PASS** | `git diff -- test scripts` touches only `test/host.test.js` (+4/−4) and `test/fixtures/host-harness.mjs` (+1/−1) — exactly the five approved v1.7 edits, nothing else; the new suite is the only added protected file. |
+| 7 | Installed profile path | **PASS** | `~/.dsh/profiles/web/node_modules/@local/dsh-github-actions` → `../../../../../Local Documents/Dev/dsh-github-actions`; `pwd -P` of both is the same directory. Byte-identical (SHA-256): `src/index.js` `70cf6269…`, `src/git.js` `3604b432…`, `src/client.js` `4c5b8d70…`, `src/workspace-cache.js` `f326d3c2…`, `locale/en.json` `7afb3842…`, `locale/zh.json` `1ae8e0b6…`, `package.json` `30bcb0b5…`. No install or restart was performed (out of scope). |
+| 8 | RED reproduction (independent) | **PASS** | `/tmp` sandbox = `git archive HEAD` (v1.6 `src/client.js` `e400bef2…`, `src/index.js` `9b7f3aeb…`) + current `test/`/`scripts/`: `node scripts/run-tests.mjs all` → **117 tests / 99 pass / 18 fail**, exit `1`; exactly the 15 new-suite behavioral failures + the 3 approved eighth-route/method failures; no import/syntax/harness errors. Matches handoff §4 / `v17Red`. |
+| 9 | Locale parity | **PASS** | Flattened key sets identical across inline `en`/`zh` and `locale/en.json`/`locale/zh.json` (77/77/77/77 keys after the pre-existing nested/flat `meta.*` normalization; unchanged from v1.6); only `state.noRepoWorkspaces` was added, non-empty in both languages; `git diff` of each locale file is exactly **+1** line. |
+| 10 | Scope | **PASS** | `git status --short` shows only the documented v1.7 files (`src/index.js`, `src/git.js`, `src/client.js`, new `src/workspace-cache.js`, `locale/*`, `README.md`/`REQUIREMENTS.md`/`docs/ARCHITECTURE.md`/`docs/frozen-tests.json`, the approved test/fixture revisions, new suite/handoff) plus this report. No change to `scripts/` or any other test artifact. |
+| 11 | No test weakening | **PASS** | Runner byte-identical to the freeze; v1.7 suite has 16 real behavioral tests and no `skip`/`todo`/`only`; no test-selection config changed; no test-specific constants or `/tmp` paths in `src/`. |
+
+### Independent Host drive (real git, temp `$DSH_HOME`, fake ctx — not the frozen suite)
+
+A throwaway `/tmp/v17-verify/host-drive.mjs` creates real git checkouts (`git init` + a real GitHub remote), a temp `$DSH_HOME`, and a `PATH`-registered `git` shim that logs every invocation while delegating to real git. It calls the real `apply(ctx, {})` with a minimal fake Cordis `ctx` (`workspaceRegistry.list()`, `credentials`, `connection.fetch.register`) and dispatches the frozen envelope through the captured route. `globalThis.fetch` is replaced by a recorder that throws. **33/33 checks PASS, exit 0:**
+
+- (a) exactly **8** routes are registered, including `/api/githubActions.workspaces`; first call is HTTP 200 / `ok:true`.
+- (b) the first call detects all three registry workspaces in order (`ok`, `no-checkout`, `no-remote`), spawns 4 real git invocations, and writes `$DSH_HOME/state/github-actions/workspace-repos.json`; each entry carries path/status/`checkedAt`/signature and the `ok` `repo` has the §8 snapshot shape (`slug`, `host`, `webUrl`).
+- (c) the second call returns the same entries with the cached `checkedAt` and **zero** additional git invocations (log 4 → 4).
+- (d) editing `.git/config` with `git remote set-url` changes the signature, re-detects only that workspace (log 4 → 6), returns the new `acme/renamed` repo, and persists the new signature; the other cached entries keep their `checkedAt`.
+- (e) the no-`.git` workspace is `no-checkout` with a **null** signature and is reused with no git call on later calls.
+- (f) **no GitHub HTTP request** was recorded (`globalThis.fetch` never called).
+- Payload validation: `{refresh:'yes'}`, `{refresh:1}`, `{extra:true}`, and `[]` all return `ok:false` / `invalid-input`; `refresh:true` re-detects; removing two workspaces prunes them from the saved cache (only the surviving id remains) while the call still lists just the current registry; a missing registry returns `internal`.
+- Worktree signature: a real `git worktree add` checkout (a `.git` **file** + `commondir`) yields a stable non-null signature, differs from the main checkout, and changes when the shared main-repo remote config changes; a nonexistent path yields `null`.
+
+A second `/tmp/v17-verify/cache-edge.mjs` drive (fake git, seeded caches) **10/10 PASS**: a cached entry with a mismatched **path** re-detects even when the signature matches; an entry missing `signature` re-detects; a cached `ok` entry with `repo:null` is not reused; a write failure never fails the RPC; unusable id/path are per-entry `error`s (with `error` only on those entries); a duplicated registry row is listed once. It also confirms (observation, not a defect) that a cached `error` entry is reused with zero git on the next call, and that a detection `error` is written into the cache.
+
+### Independent Client drive (frozen `client-harness.mjs`, deferred discovery — not the frozen suite)
+
+A throwaway `/tmp/v17-verify/client-drive.mjs` imports the frozen harness read-only and supplies its own recording `rpc`. **25/25 checks PASS, exit 0:**
+
+- (a) discovery is called once on mount with exactly `{}`; **no** snapshot read while it is pending, including across one `pollMs` tick; after resolution the first admitted workspace is selected and only it is read.
+- (b) with `ok`+repo, `ok`+`repo:null`, `not-github`, and `ok`+repo entries, the options are exactly the two admitted ids in Host order with workspace-title labels, and no excluded workspace is read.
+- (c) an excluded initially-selected workspace is replaced by the first admitted one and **no** read targets the excluded workspace.
+- (d) zero admitted: no `select`, exactly one localized `state.noRepoWorkspaces` node (no raw key, no loading line), zero snapshot reads (also after a poll tick), with the page title and Refresh control still rendered.
+- (e) a rejected discovery and an `ok:false` envelope both fall back to all shell workspaces and read the first shell workspace.
+- Order probe: when the shell order is deliberately reversed relative to the Host list, the options follow **shell** order — see NIT-1 below.
+
+### Findings
+
+- **No v1.7 contract defect or requirement deviation requiring a fix was found** (§31–§33). No escalation packet.
+- **NIT-1 (low risk, literal wording of §32):** the dropdown is `shellWorkspaceItems.filter(admitted)` (`src/client.js:1135-1140`), so options follow the **shell** list order and are intersected with shell ids, rather than being built from the Host's admitted list. The reduced drive shows options `["ws-b","ws-a"]` when the shell order is `[ws-b, ws-a]` and the Host order is `[ws-a, ws-b]`; §32's literal text says "in the Host's registry order" and "exactly the entries with `repoStatus:'ok'` and a non-null `repo`". In production both lists derive from the same workspace registry, so no user-visible divergence was demonstrated; this is recorded as an interpretation/robustness nit, not a defect.
+- **NIT-2 (harmless redundancy):** the excluded-selection replacement issues **two** immediate `githubActions.snapshot` reads for the same admitted workspace (the explicit `loadSnapshot` in `applyAdmitted` plus the restarted polling effect's immediate tick, `src/client.js:805` + `:894`). Both target the admitted workspace only, the §26 request-token guard preserves ordering, and §32/tests do not require exactly one read; noted for efficiency only.
+- **NIT-3 (transient re-discovery):** when the shell workspace-list identity changes, the effect resets discovery to `pending`, during which the dropdown temporarily lists all shell workspaces again until the new answer arrives (no snapshot read is issued and an excluded selection is replaced on resolution). Not observable with the frozen harness's constant list; consistent with "no snapshot read while pending", but not covered by a test.
+- Carried **LOW-2** (`value.warning` vs `details.warning`) and **NIT-2** (scoped `<style>`) from earlier passes remain as previously documented; neither is a v1.7 regression and neither was re-scored here.
+
+### Honest limitations / user-verifiable checks
+
+- No browser session or real DOM: the Client drive uses the frozen virtual-tree harness, so actual rendering/pixels of the filtered dropdown and the empty state are **user-verified only** (hard-refresh the DSH Web page: the workspace menu should list only GitHub-repo workspaces; a workspace with no GitHub remote should disappear; with none admitted, the panel should show the localized no-repository hint with the title and Refresh control).
+- The default `~/.dsh` path was not exercised end-to-end (writing the real home is outside the read-only scope); the `DSH_HOME` override was driven end-to-end and the `~/.dsh` default is source-reviewed (`src/index.js:1319-1324`).
+- The client never sends `refresh:true` (§32 says the panel Refresh does not force re-detection), so a cached `error` entry is reused until the checkout signature changes; this follows §31's cache rule but means a transient git-inspection failure is sticky. Recorded as a contract-level limitation, not an implementation defect.
+- No install/restart was performed (out of scope); the profile symlink already resolves to this worktree, so only a Web page reload is needed to load the updated client source.
+- The worktree `commondir` path was verified against a real git worktree; the frozen suite itself only uses a directory `.git/config` (handoff §8 documents that gap).
+
 ## v1.6 — manual refresh cold reload + animated control (this pass)
 
 - Date: 2026-11-17 (America/Toronto). Verifier: `verifier` (independent; did not author or edit the tests, the implementation, `REQUIREMENTS.md`, `README.md`, or the frozen baseline; this report is the only file written).

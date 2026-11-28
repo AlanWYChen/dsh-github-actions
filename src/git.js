@@ -6,8 +6,9 @@
  * and never spawns; the Host supplies the real execFile-based runner.
  */
 
-import { stat } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { createHash } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 
 import { parseRemoteLines, pickGitHubRemote, repoWebUrl } from './remotes.js';
 
@@ -183,4 +184,118 @@ export async function detectCheckout({ run, workspacePath, host = 'github.com' }
     },
     remotes,
   };
+}
+
+async function readTextFile(filePath) {
+  try {
+    return await readFile(filePath, 'utf8');
+  } catch {
+    return undefined;
+  }
+}
+
+async function findGitEntry(startPath) {
+  if (typeof startPath !== 'string' || startPath.length === 0) return undefined;
+
+  let directory = startPath;
+
+  for (;;) {
+    const candidate = join(directory, '.git');
+
+    try {
+      const info = await stat(candidate);
+
+      if (info.isDirectory() || info.isFile()) return { path: candidate, info };
+    } catch {
+      /* keep walking up */
+    }
+
+    const parent = dirname(directory);
+
+    if (parent === directory) return undefined;
+
+    directory = parent;
+  }
+}
+
+function resolveFrom(baseDirectory, value) {
+  const trimmed = String(value).trim().replace(/^["']|["']$/g, '');
+
+  if (trimmed.length === 0) return baseDirectory;
+
+  return isAbsolute(trimmed) ? trimmed : resolve(baseDirectory, trimmed);
+}
+
+/**
+ * Collect the git config files that make up the effective configuration of a
+ * checkout. A linked worktree uses a `.git` file pointing at the per-worktree
+ * git directory plus a `commondir` file pointing at the shared configuration.
+ */
+async function effectiveGitConfigPaths(gitEntry) {
+  const candidates = [];
+
+  if (gitEntry.info.isFile()) {
+    const text = await readTextFile(gitEntry.path);
+    const match = text === undefined ? null : /^\s*gitdir:\s*(.+?)\s*$/m.exec(text);
+
+    if (match === null) return candidates;
+
+    const gitDir = resolveFrom(dirname(gitEntry.path), match[1]);
+    const commonText = await readTextFile(join(gitDir, 'commondir'));
+    const commonDir =
+      commonText === undefined
+        ? gitDir
+        : resolveFrom(gitDir, commonText.split(/\r?\n/)[0]);
+
+    candidates.push(join(commonDir, 'config'), join(gitDir, 'config'));
+    candidates.push(join(gitDir, 'config.worktree'));
+
+    return [...new Set(candidates)];
+  }
+
+  const gitDir = gitEntry.path;
+
+  candidates.push(join(gitDir, 'config'));
+
+  return candidates;
+}
+
+/**
+ * A stable digest of a checkout's effective git configuration, used as the
+ * v1.7 workspace-list cache key (§31). It never spawns git: no `.git` entry
+ * means `null`, otherwise the resolved config files are SHA-256 digested. A
+ * changed remote configuration therefore changes the signature, while an
+ * unchanged checkout keeps returning the same value.
+ *
+ * @param {string} workspacePath
+ * @returns {Promise<string | null>}
+ */
+export async function checkoutSignature(workspacePath) {
+  let gitEntry;
+
+  try {
+    gitEntry = await findGitEntry(workspacePath);
+  } catch {
+    gitEntry = undefined;
+  }
+
+  if (gitEntry === undefined) return null;
+
+  const hash = createHash('sha256');
+
+  hash.update('dsh-github-actions/checkout-signature/v1\u0000');
+
+  try {
+    for (const configPath of await effectiveGitConfigPaths(gitEntry)) {
+      const content = await readTextFile(configPath);
+
+      if (content === undefined) continue;
+
+      hash.update(configPath).update('\u0000').update(content).update('\u0000');
+    }
+  } catch {
+    /* an unreadable config still yields a signature; detection reports the errors */
+  }
+
+  return `sha256:${hash.digest('hex')}`;
 }

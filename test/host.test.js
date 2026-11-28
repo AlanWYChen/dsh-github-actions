@@ -19,7 +19,7 @@ import { join } from 'node:path';
 
 import { apply, Config, createHandlers, inject } from '../src/index.js';
 
-const METHODS = ['status', 'begin', 'poll', 'cancel', 'signOut', 'snapshot', 'setClientId'];
+const METHODS = ['status', 'begin', 'poll', 'cancel', 'signOut', 'snapshot', 'workspaces', 'setClientId'];
 const ROUTE_PREFIX = '/api/githubActions.';
 const SECRET = 'gho_host_secret';
 const NOW = Date.parse('2026-01-02T03:04:05.000Z');
@@ -495,7 +495,7 @@ test('Config exposes the §7 defaults and accepts overrides', () => {
   assert.equal(overridden.refreshMs, 1000);
 });
 
-test('the host entry exports inject and a seven-method handler table', () => {
+test('the host entry exports inject and an eight-method handler table', () => {
   assert.ok(Array.isArray(inject));
   assert.ok(inject.includes('connection'));
 
@@ -1283,7 +1283,7 @@ async function rpcCall(route, options) {
   return { response, json: await response.json() };
 }
 
-test('apply registers exactly the seven documented host routes', async (t) => {
+test('apply registers exactly the eight documented host routes', async (t) => {
   const guard = guardGlobalFetch();
   t.after(guard.restore);
 
@@ -1292,7 +1292,7 @@ test('apply registers exactly the seven documented host routes', async (t) => {
 
   await apply(ctx, baseConfig({ clientId: '' }));
 
-  assert.equal(routes.size, 7);
+  assert.equal(routes.size, 8);
 
   for (const method of METHODS) {
     const route = routes.get(`${ROUTE_PREFIX}${method}`);

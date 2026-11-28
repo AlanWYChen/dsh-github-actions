@@ -323,6 +323,71 @@
         }
       ],
       "note": "Per-test RED reasons: \u00a730.1 \"after pressing Refresh: exactly one localized loading status\"; \u00a730.2/\u00a730.3/\u00a730.4 \"during the forced reload: exactly one localized loading status\"; \u00a729/\u00a730.5 \"toolbar: renders an inline svg.gha-refresh-icon\"; \u00a728 \"during A's forced reload: exactly one localized loading status\". Satisfiability: all 6 ux4 tests pass against a throwaway v1.6 reference stub outside the workspace (/tmp/gha-v16-stub, deleted); full stub gate 101/101, so the new suite is satisfiable and the 95 frozen tests stay green under the v1.6 changes."
+    },
+    "v17Red": {
+      "when": "2026-11-25, v1.7 workspace-dropdown-filter increment, against the current v1.6 implementation",
+      "command": "node scripts/run-tests.mjs all",
+      "exitCode": 1,
+      "nodeTestSummary": {
+        "tests": 117,
+        "pass": 99,
+        "fail": 18,
+        "cancelled": 0,
+        "skipped": 0,
+        "todo": 0
+      },
+      "failureClasses": [
+        {
+          "class": "v1.7 Host discovery RPC + detection cache missing",
+          "files": [
+            "test/workspace-filter.test.js"
+          ],
+          "tests": 5,
+          "reason": "createHandlers exposes no githubActions.workspaces handler (\"createHandlers must expose githubActions.workspaces (short or fully qualified key)\"), so the payload/entry-shape/order/no-GitHub test, cache reuse/refresh/no-checkout test, changed-signature test, unusable-cache test, and persistence/pruning test all fail behaviorally."
+        },
+        {
+          "class": "v1.7 workspaces route not registered",
+          "files": [
+            "test/workspace-filter.test.js"
+          ],
+          "tests": 1,
+          "reason": "apply registers seven routes; the new suite's route test fails on \"apply must register the eighth route /api/githubActions.workspaces\"."
+        },
+        {
+          "class": "src/workspace-cache.js module/export absent (localized dynamic-import RED)",
+          "files": [
+            "test/workspace-filter.test.js"
+          ],
+          "tests": 4,
+          "reason": "the module does not exist yet; a localized dynamic import converts ERR_MODULE_NOT_FOUND into per-test assertion failures for round-trip, malformed/missing/unreadable, nested-directory, and best-effort-write behavior, without taking down the suite."
+        },
+        {
+          "class": "v1.7 client dropdown filter + no-repo empty state missing",
+          "files": [
+            "test/workspace-filter.test.js"
+          ],
+          "tests": 4,
+          "reason": "the select still lists every shell workspace (['ws-a','ws-b','ws-c','ws-d'] instead of ['ws-a','ws-c']; excluded selection not replaced), no discovery call is made on mount, and zero admitted workspaces renders no state.noRepoWorkspaces empty state."
+        },
+        {
+          "class": "state.noRepoWorkspaces locale key absent",
+          "files": [
+            "test/workspace-filter.test.js"
+          ],
+          "tests": 1,
+          "reason": "the key is undefined in the inline dictionaries and both locale JSON files; the locale-parity test fails on typeof undefined !== 'string'."
+        },
+        {
+          "class": "approved frozen-test revision pending in src/ (eighth route/method)",
+          "files": [
+            "test/host.test.js"
+          ],
+          "tests": 3,
+          "reason": "the revised eight-method handler table fails with \"createHandlers must expose githubActions.workspaces\"; the route test expects 8 routes but finds 7; and the per-method envelope loop now visits the unregistered workspaces route (\"Cannot read properties of undefined (reading 'fetch')\")."
+        }
+      ],
+      "passingNewTest": "The failed-discovery fallback test passes pre-implementation because every shell workspace is already listed; it pins the \u00a733.4 preserved behavior the v1.7 fallback must keep.",
+      "note": "15 new-suite behavioral/export-absence failures + 3 expected approved-revision route/method failures; no syntax, harness, or unrelated import errors. Pre-revision baseline with the 101 existing tests was 101/101 pass. Satisfiability: all 16 new tests pass against a throwaway v1.7 reference implementation outside the workspace (/tmp/gha-v17-ref, deleted); full reference gate 117/117."
     }
   },
   "approvedContractRevisions": [
@@ -397,6 +462,48 @@
       ],
       "diff": "- assert.equal(text(selected).trim(), REPO.slug, 'the closed control shows the repo slug');\n+ assert.equal(text(selected).trim(), 'Alpha', 'the closed control shows the workspace title');\n...\n- assert.equal(text(soleSelected).trim(), REPO.slug);\n+ assert.equal(text(soleSelected).trim(), 'Alpha');",
       "integrityProof": "Reverting these two lines restores the previous test/ux.test.js hash fb9579695c8b1699d0fa803a2db39e1983fcee017cd853a61810a76874306ed7; no other line in the file changed."
+    },
+    {
+      "date": "2026-11-25",
+      "increment": "v1.7 workspace dropdown filter",
+      "approval": "explicit user approval of the v1.7 contract revision and the necessary frozen-test revisions in this conversation, relayed by the Lead",
+      "files": [
+        "test/host.test.js",
+        "test/fixtures/host-harness.mjs"
+      ],
+      "items": [
+        {
+          "file": "test/host.test.js",
+          "change": "add 'workspaces' to METHODS",
+          "diffstat": "+0 / -0 (one line changed)",
+          "reason": "\u00a731 makes githubActions.workspaces the eighth RPC method, and the existing per-method handler-table and envelope loops are driven by METHODS"
+        },
+        {
+          "file": "test/host.test.js",
+          "change": "test name \"the host entry exports inject and a seven-method handler table\" -> \"... an eight-method handler table\"",
+          "diffstat": "1 line renamed",
+          "reason": "\u00a733.1 requires the eighth method"
+        },
+        {
+          "file": "test/host.test.js",
+          "change": "test name \"apply registers exactly the seven documented host routes\" -> \"... the eight documented host routes\"",
+          "diffstat": "1 line renamed",
+          "reason": "\u00a731/\u00a733.1 require the eighth route"
+        },
+        {
+          "file": "test/host.test.js",
+          "change": "assert.equal(routes.size, 7) -> assert.equal(routes.size, 8)",
+          "diffstat": "1 line changed",
+          "reason": "\u00a731/\u00a733.1 require the eighth route"
+        },
+        {
+          "file": "test/fixtures/host-harness.mjs",
+          "change": "add 'workspaces' to the exported METHODS list",
+          "diffstat": "1 line changed",
+          "reason": "the shared host harness mirrors the documented method list; \u00a731 adds the eighth method"
+        }
+      ],
+      "verification": "Reverting exactly these five edits restores the previous frozen hashes (test/host.test.js d95492db2d36525bfe7b9b386a293617fe26f4aa30d2a6d77796fef4fca2f285; test/fixtures/host-harness.mjs c8423365add720284a884920b38e831ac7c5886f9812da84e05e6c6e732396be). No other line changed. No client fixture/fake revision was needed: every pre-existing client suite exercises the \u00a732 fallback through its own fake RPC and stays green."
     }
   ],
   "smokeValidation": {
@@ -405,7 +512,7 @@
     "conflictEvidence": "70/74 total; the four failures are exactly the frozen-v1 conflicts above",
     "note": "Temporary /tmp sandbox only; deleted. No production file touched in the workspace. The 17 new tests passed 17/17 on a v1.1 reference stub; the full stub gate showed exactly the four then-unrevised v1 conflicts (70/74)."
   },
-  "testsOnceImplemented": 101,
+  "testsOnceImplemented": 117,
   "files": [
     {
       "path": "scripts/run-tests.mjs",
@@ -429,8 +536,8 @@
     },
     {
       "path": "test/host.test.js",
-      "sha256": "d95492db2d36525bfe7b9b386a293617fe26f4aa30d2a6d77796fef4fca2f285",
-      "status": "unchanged since v1.1 final"
+      "sha256": "18f6bad4aa96b709b206c3f765c5ea624046b9bc93c23925b4930d5d244c1bf1",
+      "status": "revised v1.7 (approved eighth method/route list)"
     },
     {
       "path": "test/remotes.test.js",
@@ -449,8 +556,8 @@
     },
     {
       "path": "test/fixtures/host-harness.mjs",
-      "sha256": "c8423365add720284a884920b38e831ac7c5886f9812da84e05e6c6e732396be",
-      "status": "unchanged since v1.1 final"
+      "sha256": "cda2aa732f227c57b3d8d3148e86e2066c5dd26f8e77690f185177e9d3ad7007",
+      "status": "revised v1.7 (approved METHODS list + workspaces)"
     },
     {
       "path": "test/layout.test.js",
@@ -476,6 +583,11 @@
       "path": "test/ux4.test.js",
       "sha256": "a212ba61cb0ba9ea6cdbb62a0650059851db65a8a23473108d5cb0124920ca1d",
       "status": "new v1.6 suite (final)"
+    },
+    {
+      "path": "test/workspace-filter.test.js",
+      "sha256": "9cb92064dfbb4f99e6da64b82392e5898f5cb4fb25f9f3fe5ef4ecba461a39cc",
+      "status": "new v1.7 suite (final)"
     }
   ],
   "freezeStatus": "final",
@@ -535,5 +647,34 @@
     "approvedContractRevisions": [],
     "satisfiability": "All 6 ux4 tests pass against a throwaway v1.6 reference stub outside the workspace (/tmp/gha-v16-stub, deleted); the full stub gate is 101/101, so the new suite is satisfiable and all 95 frozen tests stay green under the v1.6 changes.",
     "note": "NEW increment: no existing assertion, fixture, harness, or runner changed. The only new frozen artifact is test/ux4.test.js. Previous approvedContractRevisions entries remain historical and unchanged."
+  },
+  "v17Freeze": {
+    "increment": "v1.7 workspace dropdown filter (Host discovery + local JSON cache in \u00a731, client admission filter/fallback/empty state in \u00a732)",
+    "status": "final",
+    "newFile": {
+      "path": "test/workspace-filter.test.js",
+      "sha256": "9cb92064dfbb4f99e6da64b82392e5898f5cb4fb25f9f3fe5ef4ecba461a39cc"
+    },
+    "revisedFiles": [
+      {
+        "path": "test/host.test.js",
+        "sha256": "18f6bad4aa96b709b206c3f765c5ea624046b9bc93c23925b4930d5d244c1bf1",
+        "previousSha256": "d95492db2d36525bfe7b9b386a293617fe26f4aa30d2a6d77796fef4fca2f285",
+        "change": "METHODS + 'workspaces'; seven-method handler table -> eight-method; route count 7 -> 8; route test name seven -> eight"
+      },
+      {
+        "path": "test/fixtures/host-harness.mjs",
+        "sha256": "cda2aa732f227c57b3d8d3148e86e2066c5dd26f8e77690f185177e9d3ad7007",
+        "previousSha256": "c8423365add720284a884920b38e831ac7c5886f9812da84e05e6c6e732396be",
+        "change": "exported METHODS + 'workspaces'"
+      }
+    ],
+    "approvedContractRevisions": [
+      "test/host.test.js: add 'workspaces' to METHODS; rename the handler-table test to eight-method; rename the route test to eight; routes.size 7 -> 8",
+      "test/fixtures/host-harness.mjs: add 'workspaces' to the exported METHODS list"
+    ],
+    "noClientFixtureRevision": "No client fixture/fake revision was necessary. Every pre-existing client suite uses a fake RPC that does not implement githubActions.workspaces, so it exercises the required \u00a732 fallback and preserves its own expected behavior; the full reference gate is 117/117.",
+    "satisfiability": "All 16 v1.7 tests pass against a throwaway v1.7 reference implementation built outside the workspace (/tmp/gha-v17-ref, deleted): 16/16 new, full gate 117/117. The reference implemented the \u00a731 discovery handler/cache/signature, src/workspace-cache.js, the \u00a732 client filter/fallback/empty state, and the new locale key.",
+    "note": "NEW increment plus the user-approved revisions of one existing suite and one shared fixture. Previous approvedContractRevisions entries remain historical and unchanged; all other frozen artifacts are byte-identical to the v1.6 freeze."
   }
 }

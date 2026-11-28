@@ -14,9 +14,10 @@ Harness Host (Node)                                  Browser (Web GUI)
 │  ├ src/device-flow.js  (pure, injectable)│         │  sidebar.panellist → icon        │
 │  ├ src/remotes.js      (pure)            │         │  main → GitHub Actions page      │
 │  ├ src/runs.js         (pure)            │         │  ├ connects via ctx.connection   │
-│  └ src/git.js          (spawn → execa)   │         │  │  .rpc.call('/api',           │
-│                                          │  /api   │  │     'githubActions.<m>', …) │
-│  ctx.connection.fetch.register(7 routes) │◄────────┤  └ polls while mounted/visible   │
+│  ├ src/git.js          (spawn → execa)   │         │  │  .rpc.call('/api',           │
+│  └ src/workspace-cache.js (JSON cache)   │  /api   │  │     'githubActions.<m>', …) │
+│                                          │         │  └ polls while mounted/visible   │
+│  ctx.connection.fetch.register(8 routes) │◄────────┤                                  │
 │  ctx.credentials.modifyRecord/readRecord │         └──────────────────────────────────┘
 │  ctx.workspaceRegistry                   │
 │  ctx.get('configEditor')                 │
@@ -82,17 +83,33 @@ Owns the `interval`/`slow_down`/expiry rules from §3; the token never leaves `s
 The Host's real `run` uses `execa` with a scrubbed environment and `timeoutMs`-class
 timeouts. Tests pass a fake `run`; nothing in this file touches the network.
 
+`checkoutSignature(workspacePath)` → `string | null` is the v1.7 cache key. It stats and
+reads the effective `.git/config` (resolving a worktree `.git` file and `commondir`)
+without spawning git; a changed remote configuration changes the signature. It is the
+only filesystem read the workspace-list cache needs to decide whether to re-detect.
+
+### `src/workspace-cache.js` — local JSON cache
+
+`createJsonWorkspaceCache({ filePath, fs? })` → `{ load(), save(value) }` persists the
+§31 detection entries under `$DSH_HOME/state/github-actions/workspace-repos.json`.
+`load()` returns the parsed cache or `undefined`; malformed, missing, or unreadable
+files are treated as empty. `save()` writes a temporary file and renames it, and is
+best-effort (a cache failure never fails the RPC). Tests can pass an in-memory
+`{ load, save }` pair through `createHandlers` instead of touching the real home.
+
 ### `src/index.js` — composition root
 
 - Exports `apply`, `inject`, `Config`.
 - Builds the flow/git/github adapters from injected, exported factory seams so a unit
   test can construct the same RPC handler table without `ctx`:
   **`export function createHandlers(deps)`** where `deps = { config, credentials,
-  workspaces, editor, gitRun, githubFetch, now }`. `apply` wires `ctx` to
+  workspaces, editor, gitRun, githubFetch, now, workspaceCache }`. `apply` wires `ctx` to
   `createHandlers` and registers the routes. This is the preferred test seam: the
   acceptance tests call `createHandlers` directly and through the registered routes.
-- Registers the 7 routes (`status`, `begin`, `poll`, `cancel`, `signOut`, `snapshot`,
-  `setClientId`) with envelope validation.
+- Registers the 8 routes (`status`, `begin`, `poll`, `cancel`, `signOut`, `snapshot`,
+  `workspaces`, `setClientId`) with envelope validation. `workspaces` (§31) returns the
+  registry-ordered repository status list from the local cache; it issues no GitHub
+  request.
 
 ### `src/client.js` — browser half
 
@@ -105,7 +122,9 @@ pure view-model helpers, for example:
 - `nextPollDelay(config)` / `visibleRuns(snapshot)` where useful.
 - `apply(ctx)` registers `sidebar.panellist` (id `github-actions`, order 30) and `main`
   (key `github-actions`), registers the `github-actions` locale dictionaries, and calls
-  `ctx.connection.rpc.call`.
+  `ctx.connection.rpc.call`. The page's §32 discovery call uses
+  `githubActions.workspaces`; a rejected/missing method falls back to all shell
+  workspaces.
 
 Tests load the file in a `vm` context with `window.__ModuleLoader__.load` and
 `require('react')` stubs, reproducing the Harness module-loader contract.
